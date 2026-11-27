@@ -6,6 +6,7 @@
 #include "IIPStreamMediaModule.h"
 #include "HAL/PlatformTime.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Algo/Sort.h"
 
 // FFmpeg includes. `extern C` is needed as FFmpeg is written in C
 // C++ compilers mangle function names in C code without this
@@ -41,6 +42,17 @@ namespace
 
 	// A frame's duration only if neither frame not stream provides it. 40ms is 25FPS.
 	constexpr int64 FallbackDurationTicks = 40 * ETimespan::TicksPerMillisecond;
+
+	// Believable frame length range: currently set between 240fps to 1fps.
+	// If the gap calculation or `frame->duration` results in a value outside of this range
+	// the value is not usable.
+	constexpr int64 MinFrameTicks = ETimespan::TicksPerSecond / 240;
+	constexpr int64 MaxFrameTicks = ETimespan::TicksPerSecond;
+
+	bool IsBelievableFrameLength(const FTimespan& Length)
+	{
+		return Length.GetTicks() >= MinFrameTicks && Length.GetTicks() <= MaxFrameTicks;
+	}
 
 	// How many frames of each connection get a FrameInfo log line.
 	constexpr int32 FramesToLog = 5;	
@@ -94,7 +106,7 @@ bool FIPStreamFFmpegSession::Open(const FString& Url)
 	AVDictionary* Options = nullptr;
 	av_dict_set(&Options, "rtsp_transport", "tcp+udp", 0);	// Accepts both TCP and UDP
 	av_dict_set(&Options, "rtsp_flags", "prefer_tcp", 0);	// But we prefer TCP because UDP can lose packets
-	av_dict_set(&Options, "probesize", "32768", 0);
+	av_dict_set(&Options, "probesize", "32768", 0);		// Original was 32768
 
 	// Setting the interrupt deadline for opening a new connection - Very Important
 	SetDeadline(ConnectTimeoutSeconds);
@@ -384,6 +396,9 @@ void FIPStreamFFmpegSession::Close()
 	bHaveLastFrame = false;
 	LastTime = FTimespan::Zero();
 	LastDuration = FTimespan::Zero();
+	bLastTimeFromStream = false;
+	NumGaps = 0;
+	NextGap = 0;
 	FramesLogged = 0;
 
 	AudioStreamIndex = INDEX_NONE;
@@ -460,9 +475,11 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 	}
 
 	FTimespan Time = FTimespan::Zero();
+	bool bTimeFromStream = false;
 	if (Pts != AV_NOPTS_VALUE && bTimebaseKnown)
 	{
 		Time = FTimespan(av_rescale_q(Pts, Timebase, UnrealTicks));
+		bTimeFromStream = true;
 	}
 	else if (bHaveLastFrame)
 	{
@@ -474,24 +491,55 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 		TimeLevel = 3;
 	}
 
-	// Duration: frame->duration, then the stream's frame period, then 40ms. Levels same as time
+	// Calculate gap to previous frame and store it only if,
+	// 1. both times came from the stream
+	// 2. the calculated gap is within a believable range
+	if (bTimeFromStream && bLastTimeFromStream)
+	{
+		const FTimespan Gap = Time - LastTime;
+		if (IsBelievableFrameLength(Gap))
+		{
+			RecentGaps[NextGap] = Gap;
+			NextGap = (NextGap + 1) % GapsForMedian;
+			NumGaps = FMath::Min(NumGaps + 1, GapsForMedian);
+		}
+	}
+
+	// Duration: media of the last 3 counted gaps (Level 0), frame->duration (Level 1), then the stream's frame period (Level 2), then 40ms (Level 3).
 	// Validity checks happen on FTimespan instead of the raw value as a positive raw value can still convert to zero.
 	int32 DurationLevel = 0;	// Used for logging only
 	FTimespan Duration = FTimespan::Zero();
-	if (Frame->duration > 0 && bTimebaseKnown)
+	const bool bLengthMeasured = (NumGaps == GapsForMedian);
+	if (bLengthMeasured)
 	{
-		Duration = FTimespan(av_rescale_q(Frame->duration, Timebase, UnrealTicks));
+		FTimespan Sorted[GapsForMedian];
+
+		for (int32 i = 0; i < GapsForMedian; i++)
+		{
+			Sorted[i] = RecentGaps[i];
+		}
+		Algo::Sort(Sorted);
+		Duration = Sorted[GapsForMedian / 2];
 	}
-	if (Duration <= FTimespan::Zero())
+	else
 	{
-		Duration = FramePeriod;
 		DurationLevel = 1;
+		if (Frame->duration > 0 && bTimebaseKnown)
+		{
+			Duration = FTimespan(av_rescale_q(Frame->duration, Timebase, UnrealTicks));
+		}
+		if (!IsBelievableFrameLength(Duration))
+		{
+			Duration = FramePeriod;
+			DurationLevel = 2;
+		}
+		if (!IsBelievableFrameLength(Duration))
+		{
+			Duration = FTimespan(FallbackDurationTicks);
+			DurationLevel = 3;
+		}
 	}
-	if (Duration <= FTimespan::Zero())
-	{
-		Duration = FTimespan(FallbackDurationTicks);
-		DurationLevel = 2;
-	}
+
 
 	if (FramesLogged < FramesToLog)
 	{
@@ -499,17 +547,19 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 
 		//colorspace: 1 = BT.709, 5 or 6 = BT.601, 2 = unspecified.
 		//range: 1 = limited("tv"), 2 = full, 0 = unspecified.
-		UE_LOG(LogIPStreamMedia, Display, TEXT("FrameInfo %d: pts = %lld best_effort = %lld duration = %lld time_base = %d / %d->Time = %lld ticks(level %d), Duration = %lld ticks(level %d), Colorspace=%d, Range=%d. ^_^ "),
-			FramesLogged, Frame->pts, Frame->best_effort_timestamp, Frame->duration, TimebaseNum, TimebaseDen, Time.GetTicks(), TimeLevel, Duration.GetTicks(), DurationLevel, static_cast<int32>(Frame->colorspace), static_cast<int32>(Frame->color_range));
+		UE_LOG(LogIPStreamMedia, Display, TEXT("FrameInfo %d: pts = %lld best_effort = %lld duration = %lld time_base = %d / %d->Time = %lld ticks(level %d), Duration = %lld ticks(level %d, %d gaps counted), Colorspace=%d, Range=%d. ^_^ "),
+			FramesLogged, Frame->pts, Frame->best_effort_timestamp, Frame->duration, TimebaseNum, TimebaseDen, Time.GetTicks(), TimeLevel, Duration.GetTicks(), DurationLevel, NumGaps, static_cast<int32>(Frame->colorspace), static_cast<int32>(Frame->color_range));
 	}
 
 	LastTime = Time;
 	LastDuration = Duration;
 	bHaveLastFrame = true;
+	bLastTimeFromStream = bTimeFromStream;
 
 	OutInfo.Dim = FIntPoint(Frame->width, Frame->height);
 	OutInfo.Time = Time;
 	OutInfo.Duration = Duration;
+	OutInfo.bLengthMeasured = bLengthMeasured;
 
 	// Get timestamp out from the Frame
 	OutInfo.PacketCycles = static_cast<uint64>(reinterpret_cast<uintptr_t>(Frame->opaque));

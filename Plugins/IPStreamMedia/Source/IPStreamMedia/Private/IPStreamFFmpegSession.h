@@ -55,6 +55,9 @@ struct FIPStreamFrameInfo
 	FTimespan Time = FTimespan::Zero();
 	FTimespan Duration = FTimespan::Zero();
 	
+	// True only when Duration is the median of 3 counted gaps between consective frames.
+	bool bLengthMeasured = false;
+	
 	// Used for profiling
 	uint64 PacketCycles = 0;
 };
@@ -174,6 +177,12 @@ private:
 	bool bHaveLastFrame = false;
 	FTimespan LastTime = FTimespan::Zero();
 	FTimespan LastDuration = FTimespan::Zero();
+
+	static constexpr int32 GapsForMedian = 3;		// Gaps between two frames which had a stream time (PTS) and a believable length. Reset per connection
+	bool bLastTimeFromStream = false;				// Did the previous frame's time come from the stream?
+	FTimespan RecentGaps[GapsForMedian];
+	int32 NumGaps = 0;								// Gaps counted so far
+	int32 NextGap = 0;								// Slot the old gap goes into, overwrites the oldest
 
 	int32 FramesLogged = 0;
 

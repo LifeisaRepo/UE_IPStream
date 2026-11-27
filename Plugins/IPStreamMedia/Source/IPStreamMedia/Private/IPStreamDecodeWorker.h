@@ -142,15 +142,17 @@ private:
 	/* ~Worker-thread-only state
 	**************************************/
 
-	double ConnectStartSeconds = 0.0;		// Connection attempt timer
+	double ConnectStartSeconds = 0.0;					// Connection attempt timer
 	uint64 FramesDecoded = 0;
-	int32 ConsecutiveFailures = 0;			// Will stop reconnect attempts if > MaxReconnectAttempts
-	bool bGotFrameThisConnection = false;	// true if atleast one frame was successfully decoded after a connecting to a new stream.
-	bool bEverGotFrame = false;				// true once any connection has delivered a frame.
-	int32 ConnectionIndex = -1;				// Connection lap number.
-	uint64 FramesSkipped = 0;				// @see SkipFrame() for why a frame might be skipped.
+	int32 ConsecutiveFailures = 0;						// Will stop reconnect attempts if > MaxReconnectAttempts
+	bool bGotFrameThisConnection = false;				// true once this connection has opened: frame length measured, or the frame deadline hit.
+	int32 FramesThisConnection = 0;						// Frames handed-off on this connection
+	bool bEverGotFrame = false;							// true once any connection has delivered a frame.
+	int32 ConnectionIndex = -1;							// Connection lap number.
+	uint64 FramesSkipped = 0;							// @see SkipFrame() for why a frame might be skipped.
 
-	FIPStreamTrackList Tracks;				// This connection's tracks so far
-	uint64 AudioBlocksDropped = 0;			// @see DropAudio() for why a audio block might be dropped.
+	FIPStreamTrackList Tracks;							// This connection's tracks so far
+	uint64 AudioBlocksDropped = 0;						// @see DropAudio() for why a audio block might be dropped.
+	uint64 AudioBlocksBeforeFirstFrame = 0;				// Audio blocks held back on this connection until its first video frame.
 
 };

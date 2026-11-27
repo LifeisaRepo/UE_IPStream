@@ -24,6 +24,10 @@ namespace
 	// MaxReconnectAttempts is only considered if the stream plays atleast once.
 	constexpr int32 FirstConnectAttempts = 2;
 
+	// Latest frame of a connection at which we open (MediaOpened / PlaybackResumed) even if the frame length
+	// isn't measured yet. Normally we open sooner: Best case by Frame 4.
+	constexpr int32 OpenDeadlineFrames = 10;
+
 	// Will log stream status and progress after every ~10s @ 25fps
 	constexpr uint64 FramesPerProgressLog = 250;
 
@@ -141,6 +145,8 @@ void FIPStreamDecodeWorker::Stop()
 void FIPStreamDecodeWorker::DecodeStream()
 {
 	bGotFrameThisConnection = false;
+	FramesThisConnection = 0;
+	AudioBlocksBeforeFirstFrame = 0;
 	Tracks = FIPStreamTrackList();
 	ConnectStartSeconds = FPlatformTime::Seconds();
 
@@ -165,7 +171,12 @@ void FIPStreamDecodeWorker::DecodeStream()
 				continue;
 			}
 			
-			if (!bGotFrameThisConnection)
+			++FramesThisConnection;
+
+			// To ensure that we provide the correct framerate on OnMediaOpened, open only if,
+			// Frame length has been measured OR we have used up the max number of frames and still
+			// failed to measure the rate correctly. 
+			if (!bGotFrameThisConnection && (Info.bLengthMeasured || FramesThisConnection >= OpenDeadlineFrames))
 			{
 				bGotFrameThisConnection = true;
 
@@ -175,7 +186,7 @@ void FIPStreamDecodeWorker::DecodeStream()
 				PendingEvents.Enqueue({ EMediaEvent::TracksChanged, Tracks });
 				PendingEvents.Enqueue({ bEverGotFrame ? EMediaEvent::PlaybackResumed : EMediaEvent::MediaOpened, {} });
 
-				UE_LOG(LogIPStreamMedia, Display, TEXT("DecodeWorker: DecodeStream(): First frame on connection %d, %.3f ms after connecting began (%llu frames decoded so far). Decoder: %s"), ConnectionIndex, (FPlatformTime::Seconds() - ConnectStartSeconds) * 1000.0, FramesDecoded, *Session.GetDecoderDelayInfo());
+				UE_LOG(LogIPStreamMedia, Display, TEXT("DecodeWorker: DecodeStream(): Opened connection %d at frame %d, %.3f ms after connecting began, %.3f fps (%s). %llu frames decoded so far, %llu audio blocks held back. Decoder: %s"), ConnectionIndex, FramesThisConnection, (FPlatformTime::Seconds() - ConnectStartSeconds) * 1000.0, 1.0 / Info.Duration.GetTotalSeconds(), Info.bLengthMeasured ? TEXT("measured") : TEXT("deadline, not measured"), FramesDecoded, AudioBlocksBeforeFirstFrame, *Session.GetDecoderDelayInfo());
 			}
 			else if (FramesDecoded % FramesPerProgressLog == 0)
 			{
@@ -185,6 +196,27 @@ void FIPStreamDecodeWorker::DecodeStream()
 		}
 		if (DecodeResult == EIPStreamDecodeResult::GotAudio)
 		{
+
+			// Until we open (frame length measured, see the GotFrame branch), nothing takes audio out of the queue:
+			// the facade's rate is 0 until Play, and Play comes after MediaOpened, which we send on the first frame.
+			// Handing audio over now would fill the queue with stale sound. Hold it back instead.
+			if (!bGotFrameThisConnection)
+			{
+				++AudioBlocksBeforeFirstFrame;
+
+				// Even though we are not sending the frames we need to describe the track now
+				// so that Blueprints have the correct tracklist before MediaOpened is fired
+				FIPStreamAudioInfo HeldInfo;
+				if (!Tracks.Audio.IsSet() && Session.GetAudioInfo(HeldInfo))
+				{
+					Tracks.Audio = MakeAudioFormat(HeldInfo, Session.GetAudioCodecName());
+
+					UE_LOG(LogIPStreamMedia, Display, TEXT("DecodeWorker: DecodeStream(): First audio on connection %d: %s, %d channels, %d Hz, %.3f ms after connecting began (held back until the first frame)."), ConnectionIndex, *Session.GetAudioCodecName(), HeldInfo.Channels, HeldInfo.SampleRate, (FPlatformTime::Seconds() - ConnectStartSeconds) * 1000.0);
+				}
+
+				continue;
+			}
+
 			FIPStreamAudioInfo AudioInfo;
 			if (HandOffAudio(AudioInfo) && !Tracks.Audio.IsSet())
 			{

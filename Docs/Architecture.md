@@ -494,8 +494,8 @@ source.** One option key, `MaxReconnectAttempts`:
 
 | Value | Behaviour |
 |---|---|
-| `0` (default) | retry forever, at the capped backoff interval |
-| *N* | give up after *N* failed **reconnect** attempts in a row and report `PlaybackEndReached` (player state `Error`). A connection that delivers a frame resets the count |
+| `0` | retry forever, at the capped backoff interval |
+| *N* (default `10`) | give up after *N* failed **reconnect** attempts in a row and report `PlaybackEndReached` (player state `Error`). A connection that delivers a frame resets the count |
 
 **A stream that has never played gets a fixed 2 attempts, whatever the setting**,
 then reports `MediaOpenFailed` (state `Error`): about 14 s for an unreachable host,
@@ -507,11 +507,22 @@ gave a never-played stream N + 1 attempts, so with the default it could never fa
 While reconnecting, the player reports `PlaybackSuspended` once when a playing
 connection drops and `PlaybackResumed` at the first frame after it comes back.
 
-`0` is the default because the demo is a surveillance monitor on a camera that is
-expected to come and go: an end-of-stream usually means the server closed the
-session (reboot, NVR drop, network blip), not that the stream is gone for good.
-Retrying forever is cheap — one connect attempt per interval — and never blocks
-shutdown, because `Close()` interrupts the wait (`M2DesignDerivation.md` Q5).
+**Why the default is 10** *(changed in the audio unit, 2026-11-20; it was `0`)*.
+Retrying forever by default hides a stream that is gone for good. After a minute or
+two without a picture, "dead" is the more likely answer, so the default gives up.
+10 comes from the waits (1, 2, 4, 8, then 8 s each): about 63 s before giving up when
+the server refuses, up to about 2 min when the host can't be reached (6 s connect
+timeout per attempt). That is past the slowest recovery measured on the test camera
+after a 5 s network cut, 48.7 s (median 19.4 s). Values below about 8 come too close
+to that. Anyone who wants the old behaviour sets `0`. Retrying is cheap, one connect
+attempt per interval, and never blocks shutdown, because `Close()` interrupts the
+wait (`M2DesignDerivation.md` Q5).
+
+*The first version defaulted to `0`, because a surveillance camera is expected to
+come and go: an end-of-stream usually means the server closed the session (reboot,
+NVR drop, network blip). That still holds for short outages, and the count resets on
+every frame, so short drops never add up. A setting in seconds instead of attempts
+would be clearer to users; not done yet.*
 
 **How the user sets it, with no C++ and no new asset type.** `UMediaSource`
 already exposes BlueprintCallable option setters — "SetMediaOption (integer64)"

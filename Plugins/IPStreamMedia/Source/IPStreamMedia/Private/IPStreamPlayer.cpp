@@ -43,8 +43,8 @@ namespace
 		return Scheme + TEXT("://***@") + Remainder.RightChop(AtIndex + 1);
 	}
 
-	constexpr uint32 MaxQueuedAudioSamples = 32;
-	constexpr uint32 MaxQueuedVideoSamples = 8;
+	constexpr uint32 MaxQueuedAudioSamples = 32;		// Original 32
+	constexpr uint32 MaxQueuedVideoSamples = 8;		// Original 8
 }
 
 /**
@@ -169,7 +169,7 @@ bool FIPStreamPlayer::Open(const FString& Url, const IMediaOptions* Options)
 	// 0 = Retry forever. 
 	// Use "Set Media Option (int64)" in blueprints to set a max limit before opening the media
 	// **NOTE:** MediaOption uses int64 here, but values > MAX_int32 will be clamped.
-	int64 MaxReconnectAttempts = 3;
+	int64 MaxReconnectAttempts = 10;
 	if (Options)
 	{
 		MaxReconnectAttempts = Options->GetMediaOption(FName(TEXT("MaxReconnectAttempts")), (int64)3);
