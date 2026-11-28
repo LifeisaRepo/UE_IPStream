@@ -54,6 +54,44 @@ namespace
 		return Length.GetTicks() >= MinFrameTicks && Length.GetTicks() <= MaxFrameTicks;
 	}
 
+	// When we calculate a gap, it will be used in the average calculations only if
+	// it lies within a +/-1.5ms range of the median, to avoid distorting the average with one-off
+	// odd values. This value has been decided considering that certain streams or filetypes
+	// have whole milisecond timestamps instead of ticks. 
+	// In that case a 60fps (16.66667 ms ) stream can be described as consecutive frames 
+	// timestamped with 16ms or 17ms such that the average comes around 16.6667ms. Hence in such
+	// cases 1.5ms ensure that we don't throw out the real values as inconsistencies.
+	constexpr int64 GapAverageToleranceTicks = static_cast<int64>(1.5 * ETimespan::TicksPerMillisecond);
+
+	// If the measured rate is within this tolerance of a standard rate, we snap to it.
+	// ex. 23.999998 becomes 24
+	constexpr double SnapTolerance = 0.02;
+
+	// Standard rates. N / 1001 are fractional rates.
+	constexpr double StandardFrameRates[] =
+	{
+		1.0, 2.0, 5.0, 6.0, 7.5, 10.0, 12.0, 12.5, 15.0, 20.0,
+		24000.0 / 1001.0, 24.0, 25.0, 30000.0 / 1001.0, 30.0, 48.0, 50.0,
+		60000.0 / 1001.0, 60.0, 100.0, 120000.0 / 1001.0, 120.0, 240.0
+	};
+
+	// Returns the nearest standard rate within SnapTolerance; else the measured value as it is.
+	double SnapFrameRate(double Measured)
+	{
+		double Best = Measured;
+		double BestDistance = TNumericLimits<double>::Max();
+		for (const double Standard : StandardFrameRates)
+		{
+			const double Distance = FMath::Abs(Measured - Standard);
+			if (Distance <= Standard * SnapTolerance && Distance < BestDistance)
+			{
+				Best = Standard;
+				BestDistance = Distance;
+			}
+		}
+		return Best;
+	}
+
 	// How many frames of each connection get a FrameInfo log line.
 	constexpr int32 FramesToLog = 5;	
 
@@ -509,6 +547,7 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 	// Validity checks happen on FTimespan instead of the raw value as a positive raw value can still convert to zero.
 	int32 DurationLevel = 0;	// Used for logging only
 	FTimespan Duration = FTimespan::Zero();
+	double MeasuredFrameRate = 0.0;
 	const bool bLengthMeasured = (NumGaps == GapsForMedian);
 	if (bLengthMeasured)
 	{
@@ -520,6 +559,23 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 		}
 		Algo::Sort(Sorted);
 		Duration = Sorted[GapsForMedian / 2];
+
+		// Rate is the average of the gaps near the median
+		const int64 MedianTicks = Duration.GetTicks();
+		const int64 MaxOffTicks = GapAverageToleranceTicks;
+		int64 SumTicks = 0;
+		int32 NumNear = 0;
+
+		for (const FTimespan& Gap : Sorted)
+		{
+			if (FMath::Abs(Gap.GetTicks() - MedianTicks) <= MaxOffTicks)
+			{
+				SumTicks += Gap.GetTicks();
+				++NumNear;
+			}
+		}
+
+		MeasuredFrameRate = NumNear * static_cast<double>(ETimespan::TicksPerSecond) / SumTicks;
 	}
 	else
 	{
@@ -538,6 +594,8 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 			Duration = FTimespan(FallbackDurationTicks);
 			DurationLevel = 3;
 		}
+
+		MeasuredFrameRate = 1.0 / Duration.GetTotalSeconds();
 	}
 
 
@@ -560,6 +618,8 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 	OutInfo.Time = Time;
 	OutInfo.Duration = Duration;
 	OutInfo.bLengthMeasured = bLengthMeasured;
+	OutInfo.MeasuredFrameRate = MeasuredFrameRate;
+	OutInfo.FrameRate = SnapFrameRate(MeasuredFrameRate);
 
 	// Get timestamp out from the Frame
 	OutInfo.PacketCycles = static_cast<uint64>(reinterpret_cast<uintptr_t>(Frame->opaque));

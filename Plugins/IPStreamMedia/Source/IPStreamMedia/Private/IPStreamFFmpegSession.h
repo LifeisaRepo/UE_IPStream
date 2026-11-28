@@ -57,6 +57,12 @@ struct FIPStreamFrameInfo
 	
 	// True only when Duration is the median of 3 counted gaps between consective frames.
 	bool bLengthMeasured = false;
+
+	// Actual calculated framerate
+	double MeasuredFrameRate = 0.0;
+
+	// MeasuredFrameRate snapped to the nearest standard rate within 2%. This value is sent to blueprints.
+	double FrameRate = 0.0;
 	
 	// Used for profiling
 	uint64 PacketCycles = 0;
