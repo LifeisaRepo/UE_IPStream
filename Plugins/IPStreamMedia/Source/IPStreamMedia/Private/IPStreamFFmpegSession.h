@@ -61,6 +61,12 @@ struct FIPStreamFrameInfo
 	// Actual calculated framerate
 	double MeasuredFrameRate = 0.0;
 
+	// Frame rate from the stream's VUI. Can be 0.
+	double EncoderFrameRate = 0.0;
+
+	// True when FrameRate is EncoderFrameRate
+	bool bRateFromEncoder = false;
+
 	// MeasuredFrameRate snapped to the nearest standard rate within 2%. This value is sent to blueprints.
 	double FrameRate = 0.0;
 	

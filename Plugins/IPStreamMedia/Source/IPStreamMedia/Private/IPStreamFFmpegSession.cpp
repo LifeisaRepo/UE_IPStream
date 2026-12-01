@@ -619,7 +619,18 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 	OutInfo.Duration = Duration;
 	OutInfo.bLengthMeasured = bLengthMeasured;
 	OutInfo.MeasuredFrameRate = MeasuredFrameRate;
-	OutInfo.FrameRate = SnapFrameRate(MeasuredFrameRate);
+	
+	const AVRational Vui = CodecContext->framerate;
+	const double EncoderRate = (Vui.num > 0 && Vui.den > 0) ? av_q2d(Vui) : 0.0;
+
+	// Believe the encoder if it agrees with our measurement (within 2%),
+	// OR if nothing could be measured till deadline
+	const bool bEncoderAgrees = EncoderRate > 0.0 && FMath::Abs(MeasuredFrameRate - EncoderRate) <= EncoderRate * SnapTolerance;
+	const bool bUseEncoder = EncoderRate > 0.0 && (!bLengthMeasured || bEncoderAgrees);
+
+	OutInfo.EncoderFrameRate = EncoderRate;
+	OutInfo.bRateFromEncoder = bUseEncoder;
+	OutInfo.FrameRate = bUseEncoder ? EncoderRate : SnapFrameRate(MeasuredFrameRate);
 
 	// Get timestamp out from the Frame
 	OutInfo.PacketCycles = static_cast<uint64>(reinterpret_cast<uintptr_t>(Frame->opaque));

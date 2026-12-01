@@ -186,7 +186,12 @@ void FIPStreamDecodeWorker::DecodeStream()
 				PendingEvents.Enqueue({ EMediaEvent::TracksChanged, Tracks });
 				PendingEvents.Enqueue({ bEverGotFrame ? EMediaEvent::PlaybackResumed : EMediaEvent::MediaOpened, {} });
 
-				UE_LOG(LogIPStreamMedia, Display, TEXT("DecodeWorker: DecodeStream(): Opened connection %d at frame %d, %.3f ms after connecting began, %.6f fps (measured %.6f, %s). %llu frames decoded so far, %llu audio blocks held back. Decoder: %s"), ConnectionIndex, FramesThisConnection, (FPlatformTime::Seconds() - ConnectStartSeconds) * 1000.0, Info.FrameRate, Info.MeasuredFrameRate, Info.bLengthMeasured ? TEXT("measured") : TEXT("deadline, not measured"), FramesDecoded, AudioBlocksBeforeFirstFrame, *Session.GetDecoderDelayInfo());
+				UE_LOG(LogIPStreamMedia, Display, 
+					TEXT("DecodeWorker: DecodeStream(): Opened connection %d at frame %d, %.3f ms after connecting began, %.6f fps from %s(measured %.6f, %s; encoder %.6f). %llu frames decoded so far, %llu audio blocks held back. Decoder: %s"),
+					ConnectionIndex, FramesThisConnection, (FPlatformTime::Seconds() - ConnectStartSeconds) * 1000.0,
+					Info.FrameRate, Info.bRateFromEncoder ? TEXT("encoder") : TEXT("measurement"), Info.MeasuredFrameRate,
+					Info.bLengthMeasured ? TEXT("measured") : TEXT("deadline, not measured"), Info.EncoderFrameRate,
+					FramesDecoded, AudioBlocksBeforeFirstFrame, *Session.GetDecoderDelayInfo());
 			}
 			else if (FramesDecoded % FramesPerProgressLog == 0)
 			{
