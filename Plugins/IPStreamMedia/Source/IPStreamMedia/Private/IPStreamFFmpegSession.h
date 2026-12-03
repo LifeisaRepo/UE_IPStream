@@ -58,6 +58,19 @@ struct FIPStreamFrameInfo
 	// True only when Duration is the median of 3 counted gaps between consective frames.
 	bool bLengthMeasured = false;
 
+	// True once the long window holds enough gaps wrt the granularity of the stream's timestamps
+	// Streams with finer (sub ms.) timestamps need lesser gaps compared to one's with coarser timestamps
+	bool bRateSettled = false;
+
+	// True on the one frame where a mid-stream rate change is first measured
+	// Similar to a regular open, we send a rate immediately and then refine it using long window later
+	bool bRateChanged = false;
+
+	// Long window's gap count
+	int32 RateWindowGaps = 0;
+	// Long window's spread(largest gap - smallest gap)
+	FTimespan RateWindowSpread = FTimespan::Zero();
+
 	// Actual calculated framerate
 	double MeasuredFrameRate = 0.0;
 
@@ -169,6 +182,9 @@ private:
 	// Handle a bad audio packet or frame
 	void DropAudioPacket(const TCHAR* Where, int ReturnCode);
 
+	// Empties long window.
+	void ResetRateWindow();
+
 	
 	//~ Worker-thread-only state
 
@@ -195,6 +211,13 @@ private:
 	FTimespan RecentGaps[GapsForMedian];
 	int32 NumGaps = 0;								// Gaps counted so far
 	int32 NextGap = 0;								// Slot the old gap goes into, overwrites the oldest
+
+	// Long window: every gap near the median since the connection opened or the rate last changed.
+	FTimespan WindowTotal = FTimespan::Zero();
+	int32 WindowCount = 0;
+	FTimespan WindowMin = FTimespan::MaxValue();
+	FTimespan WindowMax = FTimespan::Zero();
+	bool bRateChangePending = false;				// Window emptied mid-stream; waiting for 3 gaps at new rate
 
 	int32 FramesLogged = 0;
 

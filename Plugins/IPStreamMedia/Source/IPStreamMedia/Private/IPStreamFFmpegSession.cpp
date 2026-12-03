@@ -67,6 +67,16 @@ namespace
 	// ex. 23.999998 becomes 24
 	constexpr double SnapTolerance = 0.02;
 
+	// For the long-window average calculation we need to record atleast N number of gaps,
+	// where N is dependent on the granularity of the streams timestamps. We will refer to this
+	// granularity scale as a ruler. A ruler with finer measurements can detect finer errors quicker
+	// (with less gaps) than a ruler with coarser meaurements. But less gaps can lead to worse averages,
+	// Hence the number of gaps we record will always correspond to the coarsest measurement (1ms) we have seen.
+	constexpr int64 MinRulerTicks = ETimespan::TicksPerMillisecond;
+
+	// The long window is settled when its total time is at least this many times its spread. 
+	constexpr int64 RulerFactor = 2000;
+
 	// Standard rates. N / 1001 are fractional rates.
 	constexpr double StandardFrameRates[] =
 	{
@@ -439,6 +449,8 @@ void FIPStreamFFmpegSession::Close()
 	NextGap = 0;
 	FramesLogged = 0;
 
+	ResetRateWindow();
+
 	AudioStreamIndex = INDEX_NONE;
 	AudioTimebaseNum = 0;
 	AudioTimebaseDen = 0;
@@ -458,6 +470,16 @@ void FIPStreamFFmpegSession::Close()
 	// DO NOT RESET bStopRequested HERE!
 	// It's supposed to decide what happens after Close()
 }
+
+void FIPStreamFFmpegSession::ResetRateWindow()
+{
+	WindowTotal = FTimespan::Zero();
+	WindowCount = 0;
+	WindowMin = FTimespan::MaxValue();
+	WindowMax = FTimespan::Zero();
+	bRateChangePending = false;
+}
+
 
 bool FIPStreamFFmpegSession::IsOpen() const
 {
@@ -532,6 +554,8 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 	// Calculate gap to previous frame and store it only if,
 	// 1. both times came from the stream
 	// 2. the calculated gap is within a believable range
+	bool bHaveNewGap = false;
+	FTimespan NewGap = FTimespan::Zero();
 	if (bTimeFromStream && bLastTimeFromStream)
 	{
 		const FTimespan Gap = Time - LastTime;
@@ -540,6 +564,9 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 			RecentGaps[NextGap] = Gap;
 			NextGap = (NextGap + 1) % GapsForMedian;
 			NumGaps = FMath::Min(NumGaps + 1, GapsForMedian);
+
+			NewGap = Gap;
+			bHaveNewGap = true;
 		}
 	}
 
@@ -576,6 +603,29 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 		}
 
 		MeasuredFrameRate = NumNear * static_cast<double>(ETimespan::TicksPerSecond) / SumTicks;
+
+		// Long window
+		if (bHaveNewGap)
+		{
+			if (WindowCount > 0)
+			{
+				const int64 LongAverageTicks = WindowTotal.GetTicks() / WindowCount;
+				// If the median has moved away from the long average, Reset, as the rate has changed mid-stream.
+				if (FMath::Abs(MedianTicks - LongAverageTicks) > MaxOffTicks)
+				{
+					ResetRateWindow();
+					bRateChangePending = true;
+				}
+			}
+
+			if (FMath::Abs(NewGap.GetTicks() - MedianTicks) <= MaxOffTicks)
+			{
+				WindowTotal += NewGap;
+				++WindowCount;
+				WindowMin = FMath::Min(WindowMin, NewGap);
+				WindowMax = FMath::Max(WindowMax, NewGap);
+			}
+		}
 	}
 	else
 	{
@@ -598,6 +648,23 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 		MeasuredFrameRate = 1.0 / Duration.GetTotalSeconds();
 	}
 
+	// Long window is settled (i.e. ready to calculate the frame rate using long average) only if,
+	// 1. Has aleast 3 gaps
+	// 2. The total timespan of the gaps is >= RulerFactor * Spread
+	const FTimespan Spread = (WindowCount > 0) ? WindowMax - WindowMin : FTimespan::Zero();
+	const int64 RulerTicks = FMath::Max(Spread.GetTicks(), MinRulerTicks);
+	const bool bRateSettled = WindowCount >= GapsForMedian && WindowTotal.GetTicks() >= RulerFactor * RulerTicks;
+	if (bRateSettled)
+	{
+		MeasuredFrameRate = WindowCount * static_cast<double>(ETimespan::TicksPerSecond) / WindowTotal.GetTicks();
+	}
+
+	// Rate changed mid-stream
+	const bool bRateChanged = bRateChangePending && WindowCount >= GapsForMedian;
+	if (bRateChanged)
+	{
+		bRateChangePending = false;
+	}
 
 	if (FramesLogged < FramesToLog)
 	{
@@ -618,6 +685,10 @@ bool FIPStreamFFmpegSession::GetFrameInfo(FIPStreamFrameInfo& OutInfo)
 	OutInfo.Time = Time;
 	OutInfo.Duration = Duration;
 	OutInfo.bLengthMeasured = bLengthMeasured;
+	OutInfo.bRateSettled = bRateSettled;
+	OutInfo.bRateChanged = bRateChanged;
+	OutInfo.RateWindowGaps = WindowCount;
+	OutInfo.RateWindowSpread = Spread;
 	OutInfo.MeasuredFrameRate = MeasuredFrameRate;
 	
 	const AVRational Vui = CodecContext->framerate;
@@ -902,6 +973,8 @@ void FIPStreamFFmpegSession::DropAudioPacket(const TCHAR* Where, int ReturnCode)
 			Where, ReturnCode, AudioPacketsDropped);
 	}
 }
+
+
 
 
 

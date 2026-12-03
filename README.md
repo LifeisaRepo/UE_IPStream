@@ -8,9 +8,7 @@ On my setup it's about 250 ms from camera to screen. Profiling with Unreal Insig
 
 Packaged demo and plugin: [v0.1.3-beta](https://github.com/LifeisaRepo/UE_IPStream/releases/tag/v0.1.3-beta)
 
-Known issues:
-- In Development builds and the editor, on NVIDIA cards, memory grows by about 10 MB a minute, stream or no stream. It turned out not to be the plugin: the graphics driver holds on to Unreal's PIX profiling markers while D3D12's lightweight DRED is on. Shipping builds are fine, and in a Development build `-dpcvars=r.D3D12.LightweightDRED=0` avoids it.
-- Tested with one camera (H.265, 720p, 25 fps) and OBS (H.264, 720p, 25 fps) so far.
+Tested with one camera (H.265, 720p, 25 fps) and OBS (H.264, 720p, 25 fps) so far.
 
 I'm writing about the whole process as I go. Start here: [IPStreamMedia #1](https://sanjyotdahale.dev/devlogs/2026/08/23/ipstream_1.html)
 

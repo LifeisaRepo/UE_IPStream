@@ -28,6 +28,10 @@ namespace
 	// isn't measured yet. Normally we open sooner: Best case by Frame 4.
 	constexpr int32 OpenDeadlineFrames = 10;
 
+	// Re-send TracksChanged with the new settled framerate only if the new rate 
+	// is +/-0.05% different than the older rate
+	constexpr double RateResendTolerance = 0.0005;
+
 	// Will log stream status and progress after every ~10s @ 25fps
 	constexpr uint64 FramesPerProgressLog = 250;
 
@@ -148,6 +152,7 @@ void FIPStreamDecodeWorker::DecodeStream()
 	FramesThisConnection = 0;
 	AudioBlocksBeforeFirstFrame = 0;
 	Tracks = FIPStreamTrackList();
+	SentFrameRate = 0.0;
 	ConnectStartSeconds = FPlatformTime::Seconds();
 
 	if (!Session.Open(Url))
@@ -183,6 +188,7 @@ void FIPStreamDecodeWorker::DecodeStream()
 				// Queued after HandOffFrame() so the first sample is already waiting when the event is processed.
 				// TracksChanged queued first so the facade has selected the track before MediaOpened reaches blueprints.
 				Tracks.Video = MakeVideoFormat(Info, Session.GetCodecName());
+				SentFrameRate = Info.FrameRate;
 				PendingEvents.Enqueue({ EMediaEvent::TracksChanged, Tracks });
 				PendingEvents.Enqueue({ bEverGotFrame ? EMediaEvent::PlaybackResumed : EMediaEvent::MediaOpened, {} });
 
@@ -192,6 +198,21 @@ void FIPStreamDecodeWorker::DecodeStream()
 					Info.FrameRate, Info.bRateFromEncoder ? TEXT("encoder") : TEXT("measurement"), Info.MeasuredFrameRate,
 					Info.bLengthMeasured ? TEXT("measured") : TEXT("deadline, not measured"), Info.EncoderFrameRate,
 					FramesDecoded, AudioBlocksBeforeFirstFrame, *Session.GetDecoderDelayInfo());
+			}
+			// Send TracksChanged again if we have a settled rate and its different than the one we sent previously
+			else if (bGotFrameThisConnection && (Info.bRateSettled || Info.bRateChanged) && FMath::Abs(Info.FrameRate - SentFrameRate) > SentFrameRate * RateResendTolerance)
+			{
+				Tracks.Video = MakeVideoFormat(Info, Session.GetCodecName());
+				PendingEvents.Enqueue({ EMediaEvent::TracksChanged, Tracks });
+
+				UE_LOG(LogIPStreamMedia, Display,
+					TEXT("DecodeWorker: DecodeStream(): Frame rate updated on connection %d at frame %d (%s): %.6f -> %.6f fps from %s (window %d gaps, spread %.3f ms; encoder %.6f)."),
+					ConnectionIndex, FramesThisConnection, Info.bRateSettled ? TEXT("long window") : TEXT("rate change"),
+					SentFrameRate, Info.FrameRate,
+					Info.bRateFromEncoder ? TEXT("encoder") : TEXT("measurement"),
+					Info.RateWindowGaps, Info.RateWindowSpread.GetTotalMilliseconds(), Info.EncoderFrameRate);
+
+				SentFrameRate = Info.FrameRate;
 			}
 			else if (FramesDecoded % FramesPerProgressLog == 0)
 			{

@@ -152,6 +152,7 @@ private:
 	uint64 FramesSkipped = 0;							// @see SkipFrame() for why a frame might be skipped.
 
 	FIPStreamTrackList Tracks;							// This connection's tracks so far
+	double SentFrameRate = 0.0;							// Frame rate in this connection's last TracksChanged
 	uint64 AudioBlocksDropped = 0;						// @see DropAudio() for why a audio block might be dropped.
 	uint64 AudioBlocksBeforeFirstFrame = 0;				// Audio blocks held back on this connection until its first video frame.
 
