@@ -172,7 +172,7 @@ bool FIPStreamPlayer::Open(const FString& Url, const IMediaOptions* Options)
 	int64 MaxReconnectAttempts = 10;
 	if (Options)
 	{
-		MaxReconnectAttempts = Options->GetMediaOption(FName(TEXT("MaxReconnectAttempts")), (int64)3);
+		MaxReconnectAttempts = Options->GetMediaOption(FName(TEXT("MaxReconnectAttempts")), (int64)10);
 	}
 
 	// The worker takes int32. So we clamp the value within the int32 range
